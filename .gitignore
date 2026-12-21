@@ -23,5 +23,3 @@ dist-ssr
 *.sln
 *.sw?
 
-# Copias locales de versiones anteriores
-respaldo-*/

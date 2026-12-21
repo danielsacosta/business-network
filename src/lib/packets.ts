@@ -171,3 +171,7 @@ export const totalBytes = (layers: Layer[]) => {
   const own = layers.filter((l) => !l.medium)
   return own.every((l) => l.bytes) ? own.reduce((n, l) => n + l.bytes!, 0) : undefined
 }
+
+/** Bytes por fila: cada celda dibujada en el paquete es un byte real. */
+export const PER_ROW = 8
+export const rowsOf = (l: Layer) => (l.medium ? 1 : l.bytes ? Math.ceil(l.bytes / PER_ROW) : 6)

@@ -10,7 +10,7 @@
   let canvas: HTMLCanvasElement
   let pin: HTMLButtonElement
   let world = $state.raw<World>()
-  let failed = $state(false)
+  let status = $state<'loading' | 'ready' | 'offline' | 'unsupported'>('loading')
   let t = $state(0)
   let open = $state.raw<Trip | null>(null)
   let tried = $state(false)
@@ -30,22 +30,43 @@
   const show = (from: number, to: number) => Math.min(1, Math.max(0, Math.min((t - from) / 0.18, (to - t) / 0.18)))
   const playing = $derived(t > PLAY - 0.12)
 
-  onMount(() => {
-    let alive = true
-    const font = document.fonts.load("650 84px 'Archivo Variable'").catch(() => {})
-    Promise.all([import('./lib/scene/world'), font]).then(([{ World }]) => {
-      if (!alive) return
-      try {
-        world = new World(canvas, {
-          pin,
-          labels: places.map((p) => ({ el: p.el!, at: p.at })),
-          tick: (now, h) => { const r = Math.round(now * 100) / 100; if (r !== t) t = r; if (h || hud) hud = h },
-        })
-      } catch (e) {
-        console.error(e)
-        failed = true
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  /** Con mala conexión lo intenta tres veces antes de avisar. */
+  async function load() {
+    for (let i = 0; ; i++) {
+      try { return await import('./lib/scene/world') } catch (e) {
+        if (i === 2) throw e
+        await wait(1000 * (i + 1))
       }
-    })
+    }
+  }
+
+  let alive = true
+  async function start() {
+    // Los letreros usan esta letra, pero no vale la pena esperarla para siempre
+    const font = Promise.race([document.fonts.load("650 84px 'Archivo Variable'").catch(() => {}), wait(6000)])
+    let scene: Awaited<ReturnType<typeof load>>
+    try { [scene] = await Promise.all([load(), font]) } catch (e) {
+      console.error(e)
+      if (alive) status = 'offline'
+      return
+    }
+    if (!alive) return
+    try {
+      world = new scene.World(canvas, {
+        pin,
+        labels: places.map((p) => ({ el: p.el!, at: p.at })),
+        tick: (now, h) => { const r = Math.round(now * 100) / 100; if (r !== t) t = r; if (h || hud) hud = h },
+      })
+      status = 'ready'
+    } catch (e) {
+      console.error(e)
+      status = 'unsupported'
+    }
+  }
+
+  onMount(() => {
+    start()
     return () => { alive = false; world?.destroy() }
   })
 
@@ -63,7 +84,12 @@
   <div class={['words', { hidden: open }]}>
     <div class="hero" style:opacity={Math.max(0, 1 - t / 0.55)}>
       <h1>Sigue el paquete</h1>
-      <p>{failed ? 'Tu navegador no pudo mostrar la animación en 3D.' : 'Desliza para viajar con él'}</p>
+      <p role="status">
+        {#if status === 'loading'}<span class="wait">Preparando el viaje</span>
+        {:else if status === 'ready'}Desliza para viajar con él
+        {:else if status === 'offline'}Se cortó la conexión. <button class="retry" onclick={() => location.reload()}>Intentar de nuevo</button>
+        {:else}Tu navegador no pudo mostrar la animación en 3D.{/if}
+      </p>
     </div>
     {#each captions as c (c.from)}
       <p class="caption" style:opacity={show(c.from, c.to)}>{c.text}</p>
@@ -102,6 +128,9 @@
   .hero, .caption { position: absolute; left: clamp(1.25rem, 5vw, 5rem); right: clamp(1.25rem, 5vw, 5rem); bottom: calc(clamp(2rem, 7vh, 4.5rem) + env(safe-area-inset-bottom)); margin: 0; }
   h1 { margin: 0; font-size: clamp(3.4rem, 11.5vw, 11rem); font-weight: 760; font-stretch: 118%; letter-spacing: -0.045em; line-height: 0.9; text-wrap: balance; }
   .hero p { margin: 1.2rem 0 0; font-size: 1.25rem; }
+  .wait { animation: wait 1.8s ease-in-out infinite; }
+  @keyframes wait { 50% { opacity: 0.45; } }
+  .retry { font: inherit; font-weight: 650; padding: 0; border: 0; background: none; color: var(--amber); text-decoration: underline; text-underline-offset: 0.2em; cursor: pointer; pointer-events: auto; }
   .caption { max-width: 18ch; font-size: clamp(2rem, 4.4vw, 4.2rem); font-weight: 700; font-stretch: 112%; letter-spacing: -0.03em; line-height: 1; text-wrap: balance; }
 
   .hud { position: fixed; z-index: 1; margin: 0; right: clamp(1.25rem, 5vw, 5rem); bottom: calc(clamp(2rem, 7vh, 4.5rem) + env(safe-area-inset-bottom)); text-align: right; opacity: 0; transition: opacity 0.35s; pointer-events: none; font-variant-numeric: tabular-nums; }

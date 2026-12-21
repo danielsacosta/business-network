@@ -1,9 +1,7 @@
 import * as THREE from 'three'
+import { PER_ROW, rowsOf } from '../packets'
 import type { Layer } from '../packets'
 
-/** Bytes por fila: cada celda dibujada en el paquete es un byte real. */
-export const PER_ROW = 8
-export const rowsOf = (l: Layer) => (l.medium ? 1 : l.bytes ? Math.ceil(l.bytes / PER_ROW) : 6)
 const MAX = 8
 
 const vertexShader = `

@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { layersOf, totalBytes, type Trip } from './packets'
-  import { PER_ROW, rowsOf } from './scene/packet'
+  import { PER_ROW, layersOf, rowsOf, totalBytes, type Trip } from './packets'
   import type { World } from './scene/world'
 
   let { world, trip, onclose }: { world: World; trip: Trip; onclose: () => void } = $props()

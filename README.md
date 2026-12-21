@@ -21,3 +21,5 @@ npm run build
 - `src/lib/scene/packet.ts`: el paquete, una celda por byte.
 - `src/lib/scene/world.ts`: cámara, túneles, permisos y animación ligada al scroll.
 - `tools/mapa.mjs`: genera `src/lib/scene/mapa.json` con las costas de Natural Earth.
+
+Se publica en Netlify desde la rama `main`; la configuración está en `netlify.toml`.
