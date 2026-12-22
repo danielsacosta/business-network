@@ -3,8 +3,8 @@
 export type Who = 'cliente' | 'dev' | 'gestion'
 export type From = 'calle' | 'oficina' | 'casa'
 export type Dest = 'prod' | 'stg' | 'dev' | 'ges'
-export type Hop = 'lan' | 'fw' | 'id' | 'ges' | 'salida' | 'casa' | 'red' | 'mar' | 'vpn' | 'vpc' | 'web' | 'app' | 'db'
-export type Kind = 'http' | 'ike' | 'radius' | 'accept' | 'icmp' | 'sql'
+export type Hop = 'lan' | 'fw' | 'id' | 'ges' | 'salida' | 'casa' | 'red' | 'mar' | 'dns' | 'edge' | 'waf' | 'orig' | 'igw' | 'web' | 'app' | 'db' | 'puerta' | 'vpn' | 'vpc'
+export type Kind = 'http' | 'ike' | 'radius' | 'accept' | 'icmp' | 'dns' | 'dnsok' | 'sql' | 'rows' | 'page'
 
 export interface Trip {
   kind: Kind
@@ -15,6 +15,8 @@ export interface Trip {
   vpn: boolean
   /** ya salió de la oficina, dentro del túnel que la une con AWS */
   site?: boolean
+  /** ya pasó por CloudFront: es otra conexión, de AWS hacia el origen */
+  cdn?: boolean
 }
 
 export interface Layer {
@@ -31,9 +33,11 @@ export interface Layer {
 }
 
 export const destName: Record<Dest, string> = { prod: 'PROD', stg: 'STAGING', dev: 'DEV', ges: 'Nómina' }
-export const whoName: Record<Who, string> = { cliente: 'Cliente', dev: 'Desarrollo', gestion: 'Gestión' }
 const host: Record<Dest, string> = { prod: 'www.empresa.com', stg: 'staging.empresa.com', dev: 'dev.empresa.com', ges: 'nomina.empresa.com' }
-const destIp: Record<Dest, string> = { prod: '192.0.2.80', stg: '10.20.20.10', dev: '10.20.10.10', ges: '192.168.40.10' }
+// CloudFront tiene una cara para la gente y otra para hablar con el origen
+const EDGE_IP = '192.0.2.44', EDGE_OUT = '192.0.2.120', ALB_PUBLIC = '192.0.2.80', ALB = '10.30.1.10', APP = '10.30.11.10', DB = '10.30.21.10'
+const RESOLVER = '198.51.100.53', ROUTE53 = '192.0.2.53'
+const destIp: Record<Dest, string> = { prod: EDGE_IP, stg: '10.20.20.10', dev: '10.20.10.10', ges: '192.168.40.10' }
 const vpnIp: Record<Who, string> = { cliente: '', dev: '10.10.99.10', gestion: '10.10.99.20' }
 const mail: Record<Who, string> = { cliente: '', dev: 'ana@empresa.com', gestion: 'carlos@empresa.com' }
 const OFFICE = '203.0.113.2', AWS_VPN = '192.0.2.10', CLIENT = '198.51.100.50', HOME = '198.51.100.10'
@@ -62,7 +66,7 @@ const medium = (name: string, fields: [string, string][], note: string): Layer =
 
 function linkOf(t: Trip): Layer[] {
   const pc = t.who === 'gestion' ? 'PC-GESTIÓN' : 'PC-OFICINA-1'
-  const back = t.kind === 'icmp' || t.kind === 'accept'
+  const back = ['icmp', 'accept', 'dnsok', 'rows', 'page'].includes(t.kind)
   const pair = (a: string, b: string, note?: string) => (back ? eth(b, a, note) : eth(a, b, note))
   switch (t.hop) {
     case 'lan': return [pair(pc, 'R-EMPRESA', 'El switch no cambia nada: lee el destino y entrega.')]
@@ -71,16 +75,26 @@ function linkOf(t: Trip): Layer[] {
     case 'ges': return [pair('R-EMPRESA', 'SRV-GESTIÓN'), vlan(40)]
     case 'salida': return [pair('R-EMPRESA', 'OPERADOR', 'Hasta aquí llega la red de la empresa. Desde el operador, el cable es de otros.')]
     case 'casa': return [pair('PORTÁTIL', 'ROUTER DE CASA')]
+    case 'red': case 'mar': if (t.cdn) return [medium('Red privada de AWS', [['Va de', 'Bogotá'], ['A', 'Virginia']],
+      'Desde el borde, el pedido viaja por la red de AWS y no por la internet pública. AWS no publica el trazado exacto: el que ves es un ejemplo.')]
+      return road(t, back)
+    case 'waf': return [medium('Dentro de CloudFront', [['Estado', 'abierto']], 'CloudFront abrió el candado. Aquí ya no hay paquete que mover, solo la petición, y por eso el WAF puede leerla.')]
+    default: return road(t, back)
+  }
+}
+function road(t: Trip, back: boolean): Layer[] {
+  switch (t.hop) {
     case 'red': return [medium('Fibra terrestre', [['Medio', 'luz'], ['Dueño', 'operadores']],
       'Pasa de operador en operador. Cada router quita la capa de enlace anterior y pone la suya.')]
     case 'mar': return [medium('Cable submarino', [['Cable', 'CFX-1'], ['Tramo', 'Cartagena a Boca Raton']],
       'La misma luz lleva miles de paquetes mezclados. Cada 70 km, más o menos, un repetidor la refuerza.')]
     default: {
       const to: Partial<Record<Hop, [string, string]>> = {
-        vpn: ['PUERTA VPN', 'TRANSIT GATEWAY'], vpc: ['TRANSIT GATEWAY', t.dest === 'stg' ? 'SRV-STAGING' : 'SRV-DEV'],
-        web: ['INTERNET', 'BALANCEADOR'], app: ['BALANCEADOR', 'APLICACIÓN'], db: ['APLICACIÓN', 'BASE DE DATOS'],
+        dns: ['ENTRADA DEL BORDE', 'ROUTE 53'], edge: ['ENTRADA DEL BORDE', 'CLOUDFRONT'], orig: ['CLOUDFRONT', 'RED DE AWS'], igw: ['RED DE AWS', 'INTERNET GATEWAY'],
+        web: ['INTERNET GATEWAY', 'BALANCEADOR'], app: ['BALANCEADOR', 'APLICACIÓN'], db: ['APLICACIÓN', 'BASE DE DATOS'],
+        puerta: ['INTERNET', 'EXTREMO DEL TÚNEL 1'], vpn: ['EXTREMO DEL TÚNEL 1', 'TRANSIT GATEWAY'], vpc: ['TRANSIT GATEWAY', t.dest === 'stg' ? 'SRV-STAGING' : 'SRV-DEV'],
       }
-      const [a, b] = to[t.hop]!
+      const [x, y] = to[t.hop]!, [a, b] = back ? [y, x] : [x, y]
       return [medium('Red de AWS', [['De', a], ['Para', b]], 'AWS mueve los paquetes entre edificios con su propia red. Ese envoltorio interno no es visible para la empresa.')]
     }
   }
@@ -118,10 +132,28 @@ export function layersOf(t: Trip, opened = false): Layer[] {
     return [...link, ip(inside ? '192.168.10.1' : 'operador', t.hop === 'fw' ? vpnIp[t.who] : inside ? pcIp : t.from === 'casa' ? HOME : CLIENT, 'ICMP', 'Vuelve a quien envió el paquete original.'),
       { id: 'data', name: 'ICMP', bytes: 36, color: C.bad, fields: [['Tipo', '3'], ['Significa', 'destino inalcanzable']], note: 'Un aviso, no una respuesta: el servidor nunca se enteró. Incluye un pedazo del paquete rechazado.' }]
   }
-  if (t.kind === 'sql') {
-    const q = 'SELECT * FROM productos;'
-    return [...link, ip('10.30.11.10', '10.30.21.10', 'TCP', 'La base solo acepta a la aplicación. No tiene dirección pública.'), tcp(5432, 'base de datos'),
-      { id: 'data', name: 'Consulta', bytes: q.length + 6, color: C.data, fields: [['Pide', 'productos']], note: 'La petición del cliente terminó aquí. La página se arma con esta respuesta.' }]
+  if (t.kind === 'dns' || t.kind === 'dnsok') {
+    const ask = t.kind === 'dns', own = t.hop === 'casa'
+    const [a, b] = own ? ['192.168.1.20', RESOLVER] : [RESOLVER, ROUTE53]
+    const size = 12 + host.prod.length + 2 + 4
+    return [...link, ip(ask ? a : b, ask ? b : a, 'UDP', own ? 'El portátil le pregunta al operador de internet.' : 'El operador pregunta en nombre del cliente. Ya sabía que Route 53 responde por empresa.com.', own ? 128 : undefined),
+      udp(53, 'Una pregunta corta y una respuesta corta: no hace falta abrir una conexión.'),
+      ask
+        ? { id: 'data', name: 'Pregunta DNS', bytes: size, color: C.data, fields: [['Nombre', host.prod], ['Tipo', 'A']], note: '¿Qué dirección tiene este nombre? Sin esto, el navegador no sabe a dónde enviar nada.' }
+        : { id: 'data', name: 'Respuesta DNS', bytes: size + 16, color: C.ok, fields: [['Nombre', host.prod], ['Dirección', EDGE_IP]], note: 'Es un alias de CloudFront: la dirección que entrega es la de un borde que le queda bien al cliente, no la de Virginia.' }]
+  }
+  if (t.kind === 'sql' || t.kind === 'rows') {
+    const q = 'SELECT * FROM productos;', ask = t.kind === 'sql'
+    const data: Layer = ask
+      ? { id: 'data', name: 'Consulta', bytes: q.length + 6, color: C.data, fields: [['Pide', 'productos']], note: 'La petición del cliente terminó en el servidor. Esta es otra, que hace la aplicación con su propia clave.' }
+      : { id: 'data', name: 'Filas', color: C.ok, fields: [['Trae', 'productos']], note: 'Con estos datos la aplicación arma la página.' }
+    const sealed: Layer = { id: 'tls', name: 'TLS', bytes: ask ? q.length + 6 + 22 : undefined, color: C.tls, sealed: true, fields: [['Contenido', 'cifrado']], note: 'También dentro de la red privada la consulta viaja cifrada.' }
+    return [...link, ip(ask ? APP : DB, ask ? DB : APP, 'TCP', 'La base solo acepta a la aplicación. No tiene dirección pública.'), tcp(5432, 'base de datos'),
+      ...(opened ? [{ id: 'tls', name: 'TLS', bytes: 22, color: C.tls, fields: [['Agrega', 'sello']], note: 'Comprueba que nadie tocó la consulta.' } as Layer, data] : [sealed])]
+  }
+  if (t.kind === 'page') {
+    return [...link, ip(APP, ALB, 'TCP', 'La respuesta desanda el camino. El grupo de seguridad recuerda la conexión y la deja volver.'), tcp(8080, 'aplicación'),
+      { id: 'data', name: 'Página', color: C.ok, fields: [['Respuesta', '200 OK'], ['Trae', 'text/html']], note: 'De aquí vuelve al balanceador, a CloudFront y al cliente. Cada uno responde por la conexión que él mismo abrió.' }]
   }
 
   const secure = t.dest === 'prod' || t.dest === 'ges'
@@ -129,18 +161,26 @@ export function layersOf(t: Trip, opened = false): Layer[] {
   const reaches = t.vpn || t.dest === 'prod'
   const name = reaches || t.from === 'oficina' ? host[t.dest] : destIp[t.dest]
   const publicIp = t.from === 'calle' ? CLIENT : t.from === 'casa' ? HOME : OFFICE
-  const text = `GET / HTTP/1.1\r\nHost: ${name}\r\n${afterBalancer ? `X-Forwarded-For: ${publicIp}\r\n` : ''}\r\n`
+  const text = `GET / HTTP/1.1\r\nHost: ${name}\r\n${afterBalancer ? `X-Forwarded-For: ${publicIp}, ${EDGE_OUT}\r\nX-Forwarded-Proto: https\r\n` : t.cdn ? `X-Forwarded-For: ${publicIp}\r\n` : ''}\r\n`
   const message: Layer = {
-    id: 'data', name: 'Mensaje', bytes: text.length, color: C.data, fields: [['Pide', 'GET /'], ['A', name], ...(afterBalancer ? [['Quién era', publicIp] as [string, string]] : [])],
-    note: 'Lo único que la persona quería enviar. Un navegador real agrega más datos, como el idioma y las cookies.',
+    id: 'data', name: 'Mensaje', bytes: text.length, color: C.data, fields: [['Pide', 'GET /'], ['A', name], ...(afterBalancer ? [['Pasó por', `${publicIp}, ${EDGE_OUT}`] as [string, string]] : t.cdn ? [['Quién era', publicIp] as [string, string]] : [])],
+    note: afterBalancer ? 'Cada equipo que atendió la petición anotó de quién la recibió. Así la aplicación sabe quién la pidió de verdad.'
+      : t.cdn ? 'CloudFront anotó la dirección del cliente, porque desde aquí el origen es él. En la realidad agrega otros encabezados.'
+        : 'Lo único que la persona quería enviar. Un navegador real agrega más datos, como el idioma y las cookies.',
   }
   const tls: Layer[] = !secure || afterBalancer ? [message] : opened
     ? [{ id: 'tls', name: 'TLS', bytes: 22, color: C.tls, fields: [['Agrega', 'sello']], note: 'Es el candado del navegador. Comprueba que nadie tocó el mensaje.' }, message]
-    : [{ id: 'tls', name: 'TLS', bytes: text.length + 22, color: C.tls, sealed: true, fields: [['Contenido', 'cifrado'], ['Candado', 'https']], note: 'Solo el servidor puede leerlo. En el camino se ve a dónde va, pero no qué dice.' }]
+    : [{ id: 'tls', name: 'TLS', bytes: text.length + 22, color: C.tls, sealed: true, fields: [['Contenido', 'cifrado'], ['Candado', 'https']], note: t.cdn ? 'CloudFront lo volvió a cerrar para el viaje a Virginia. Lo abre el balanceador.' : 'Solo el servidor puede leerlo. En el camino se ve a dónde va, pero no qué dice.' }]
   const port = afterBalancer ? tcp(8080, 'aplicación') : secure ? tcp(443, 'web segura') : tcp(80, 'web')
 
-  if (afterBalancer) return [...link, ip('10.30.1.10', '10.30.11.10', 'TCP', 'El balanceador abrió una conexión nueva hacia un servidor privado. El cliente nunca lo toca directamente.'), port, ...tls]
+  if (t.hop === 'waf') return [...link, message]
+  if (afterBalancer) return [...link, ip(ALB, APP, 'TCP', 'El balanceador abrió una conexión nueva hacia un servidor privado. El cliente nunca lo toca directamente.'), port, ...tls]
 
+  if (t.cdn) {
+    return [...link, ip(EDGE_OUT, t.hop === 'web' ? ALB : ALB_PUBLIC, 'TCP', t.hop === 'web'
+      ? 'El Internet Gateway cambió la dirección pública por la privada del balanceador, una por una. El origen no cambia.'
+      : 'Es una conexión nueva: CloudFront habla con el balanceador. El cliente nunca llega directo a Virginia.'), port, ...tls]
+  }
   if (t.dest === 'prod' || !t.vpn) {
     const local = t.hop === 'lan' || t.hop === 'casa'
     const from = local ? (t.hop === 'lan' ? pcIp : t.from === 'casa' ? '192.168.1.10' : '192.168.1.20') : publicIp

@@ -4,13 +4,15 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
-import { KM_PER_MS } from '../geo'
+import { KM_PER_MS, routes, spots, type GeoCurve } from '../geo'
 import { PER_ROW, layersOf, rowsOf, type Trip } from '../packets'
-import { END, PLAY, brief, kmOf, legs, scenes, setOf, type CurveId, type Mood, type RunLeg, type SetId } from '../story'
+import { END, PLAY, brief, kmOf, legs, scenes, setOf, type CurveId, type Leg, type Mood, type RunLeg, type SetId } from '../story'
 import { materials } from './kit'
 import { Packet } from './packet'
 import { PassagePass, passageOf, type Passage } from './passage'
-import { FIREWALL, GATE, PORT, buildSets, curves, globe, upAt } from './sets'
+import { curves } from './base'
+import { GATE, type Reach } from './cloud'
+import { FIREWALL, PORT, buildSets, globe, upAt } from './sets'
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z)
 const clamp = (x: number, a = 0, b = 1) => Math.min(b, Math.max(a, x))
@@ -81,12 +83,13 @@ export class World {
   private slots: (() => Slots) | null = null
   private from = { x: 0, y: 0, s: 40 }
   private slotY: number[] = []
-  private run: { legs: RunLeg[]; i: number; x: number; ok: boolean; wait: number; set: SetId; km: number; end: () => void } | null = null
+  private run: { legs: RunLeg[]; i: number; x: number; ok: boolean; wait: number; set: SetId; km: number; end: () => void; tell: (leg: RunLeg) => void; told: number } | null = null
+  private idle: RunLeg | null = null
   private cut: { x: number; from: Side } | null = null
   private lastCam: Cam = { pos: V(0, 4, 8), look: V(0, 3, 0) }
   private runCam: Cam | null = null
   private here: { curve: CurveId; u: number } | null = null
-  private gateOn = { mood: 0, open: 0 }
+  private gateOn = 0
   private shots: Shot[][]
   private ro: ResizeObserver
 
@@ -154,11 +157,35 @@ export class World {
     this.ro = new ResizeObserver(() => this.resize())
     this.ro.observe(canvas)
     this.resize()
+    this.warm()
     this.sy = this.scroll()
     this.raf = requestAnimationFrame(this.frame)
   }
 
-  private get mgmt() { return this.run ? this.run.legs[0].trip.who === 'gestion' : this.t > 25.75 }
+  /** Sube todos los lugares a la tarjeta gráfica durante la carga, para que ninguno se trabe la primera vez que se ve. */
+  private warm() {
+    const target = new THREE.WebGLRenderTarget(32, 32, { type: THREE.HalfFloatType }), undo: (() => void)[] = []
+    const places = new Set<THREE.Object3D>(Object.values(this.sets.places).map((p) => p.group))
+    this.scene.traverse((o) => {
+      const { visible, frustumCulled } = o
+      if (places.has(o) || o instanceof THREE.Light) return
+      undo.push(() => { o.visible = visible; o.frustumCulled = frustumCulled })
+      o.visible = true
+      o.frustumCulled = false
+    })
+    for (const live of Object.values(this.sets.live)) live(this.reach(0))
+    this.screens(0)
+    this.renderer.setRenderTarget(target)
+    for (const id of Object.keys(this.sets.places) as SetId[]) { this.enter(id); this.renderer.render(this.scene, this.camera) }
+    this.renderer.setRenderTarget(null)
+    undo.forEach((f) => f())
+    target.dispose()
+    // Las sombras se vuelven a calcular con cada cosa en su estado real
+    this.dressed = ''
+    this.shade.forEach((x) => (x.key = ''))
+  }
+
+  private get mgmt() { return this.run ? this.run.legs[0].trip.who === 'gestion' : this.t > 38.25 }
 
   /** Muestra un escenario y le lleva las luces. */
   private enter(id: SetId) {
@@ -231,7 +258,7 @@ export class World {
       if (b.set === 'geo') { zoom(b.cam, lerp(0.4, 1, go)) } else { b.cam.pos.y = lerp(1.6, b.cam.pos.y, go); b.cam.look.y += left * 3 }
     } else if (kind === 'bajar') {
       if (a.set === 'geo') zoom(a.cam, lerp(1, 0.16, go)); else { a.cam.pos.y += late * 12 }
-      b.cam.pos.y += left * 17; b.cam.pos.x -= b.set === 'aws' ? left * 6 : 0
+      b.cam.pos.y += left * 17; b.cam.pos.x -= b.set === 'aws' || b.set === 'nube' ? left * 6 : 0
     } else if (kind === 'subir') {
       if (a.set === 'geo') zoom(a.cam, lerp(1, 1.5, go)); else { a.cam.pos.y += late * 16; a.cam.pos.z += late * 3 }
       zoom(b.cam, lerp(0.3, 1, go))
@@ -246,6 +273,11 @@ export class World {
   }
 
   private aim(cam: Cam, id: SetId) {
+    if (id === 'borde' || id === 'aws' || id === 'nube') {
+      const p = cam.look, x = Math.max(p.x, id === 'borde' ? 0 : 31)
+      this.screenLight.position.set(x + 1.5, 5.6, p.z + 1)
+      this.fillLight.position.copy(cam.pos).add(V(1.5, 1.2, 0))
+    }
     const sway = this.still ? 0 : id === 'geo' ? 0.12 : 0.035, near = this.crossing ? Math.abs(this.crossing.k * 2 - 1) : 1
     this.camera.position.copy(cam.pos)
     this.camera.position.x += Math.sin(this.clock * 0.5) * sway * near
@@ -308,7 +340,7 @@ export class World {
     const g = new THREE.Mesh(new THREE.PlaneGeometry(4.1, 4.75), this.cloudGate)
     g.position.set(GATE.x, 2.37, GATE.z)
     g.rotation.y = -Math.PI / 2
-    this.sets.places.aws.group.add(g)
+    this.sets.places.nube.group.add(g)
     // El firewall revisa todo lo que pasa entre el switch y el router
     this.firewall = make(1.7, 1.15, 0.57, 14)
     this.firewallMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.15), this.firewall)
@@ -367,7 +399,8 @@ export class World {
     for (const id of ['gOfi', 'gMar', 'gNorte'] as const) { make(id, 0.62, 0.85, 0, 1.7); make(id, 0.22, 0.5, 1.25, 1.1) }
     make('gAna', 0.55, 0.85, 0, 1.7)
     make('mar', 1.15, 0.62)
-    make('vpnIn', 0.8, 0.27)
+    make('vpnIn', 0.62, 0.27)
+    make('vpn2', 0.24, 0.1)
     make('ana', 0.36, 0.2)
   }
 
@@ -409,8 +442,8 @@ export class World {
       const leg = legs.find((l) => t >= l.from && t <= l.to && (!id || l.curve === id))!
       return [t, (now) => this.chase(leg.curve, this.progress(leg, (now - leg.from) / (leg.to - leg.from)), back, up, side)]
     }
-    const over = (t: number, lat: number, lon: number, dx: number, dy: number, dz: number, tall = lat): Shot => [t, () => {
-      const look = globe(lerp(lat, tall, this.portrait), lon), k = lerp(1, 1.25, this.portrait)
+    const over = (t: number, lat: number, lon: number, dx: number, dy: number, dz: number, tall = lat, wide = lon): Shot => [t, () => {
+      const look = globe(lerp(lat, tall, this.portrait), lerp(wide, lon, this.portrait)), k = lerp(1, 1.25, this.portrait)
       return { pos: look.clone().add(V(dx * k, dy * k, dz * k)), look }
     }]
     return [
@@ -422,73 +455,103 @@ export class World {
         at(2.2, [4.2, 4.7, 2.4, 1.9, 3.1, -1.2], [3.9, 4.9, 3.5, 1.9, 3.1, -1.2]),
         at(2.75, [5.2, 5.3, 1.9, 3.6, 4.7, -2.2], [4.7, 5.4, 2.8, 3.5, 4.6, -2.2]),
       ],
-      [ride(2.95, 8, 6.5, 2.6), ride(3.9, 9, 7, 2.6), ride(4.24, 6, 3.6, 1.5)],
-      [ride(4.42, 4.6, 2, 1.5), ride(5, 4.2, 1.1, -1.5), ride(5.5, 4.4, 1.7, 1.6), ride(5.93, 5.5, 3, 1)],
-      [ride(6.12, 9, 7, 3), ride(6.95, 9, 7.5, 3), over(7.3, 39.04, -77.49, 1.4, 5, 5)],
+      [ride(2.95, 8, 6.5, 2.6), ride(3.6, 8, 6.4, 2.4), over(4.1, 4.71, -74.07, 0.6, 4, 5)],
       [
-        at(7.3, [2, 6.8, 4.5, 28, 3.9, 1], [-18, 9, 3, 28, 4, 1]),
-        at(7.65, [6, 5.8, 1, 28, 3.7, -1.5], [-10, 7.6, 1, 28, 3.8, -1]),
-        at(8, [13.5, 4.5, -4.8, 28, 2.1, -7.4], [13.5, 4, -5, 28, 3.2, -7.7]),
-        at(8.32, [21.6, 4.1, -7, 31, 2.1, -8], [22.8, 3.7, -7.4, 31, 2.8, -8]),
-        at(8.75, [29.2, 3.9, -7.3, 35.6, 3.2, -9.7], [28.4, 4, -7.2, 35.4, 3.2, -9.5]),
-        at(9.2, [33, 3.7, -7.3, 39.5, 3, -8.5], [32, 3.9, -7.4, 39, 3.1, -8.5]),
-        at(9.75, [37, 3.7, -7.7, 42.5, 3.9, -8], [35.2, 3.8, -7.8, 42.5, 4, -8]),
+        at(3.9, [-5.5, 5, 9.5, 5, 1.85, -1.6], [-6.5, 5.4, 9, 5.4, 2.05, -1.4]),
+        at(4.3, [-1.6, 3.3, 6.2, 5.4, 1.5, -2], [-2.2, 3.9, 7, 6, 1.45, -1]),
+        at(4.8, [1.6, 3, 4.9, 6.8, 1.55, -2], [1.2, 3.5, 6.6, 6.9, 1.45, -1.2]),
+        at(5.4, [0.6, 2.9, 5.4, 6.4, 1.5, -1.9], [0.2, 3.5, 7, 6.6, 1.35, -1.1]),
+      ],
+      [over(5.65, 4.3, -75.2, 0.5, 9.5, 9), over(6.5, 4.2, -75.3, 1.2, 8.5, 9), over(7.5, 4.6, -74.2, 1.2, 5, 6)],
+      [
+        at(7.5, [2.4, 4.6, 10.5, 14, 1.65, 0.5], [1.6, 5, 10.5, 14, 1.85, 0.8]),
+        at(8, [6.6, 3.3, 7.2, 14.6, 1.05, 0.6], [6.4, 3.8, 7.8, 14.8, 1.15, 0.8]),
+        at(8.5, [10.8, 2.9, 6.4, 16.4, 1.4, 0.1], [10.4, 3.4, 7.2, 16.2, 1.15, 0.6]),
+        at(8.95, [15.6, 2.9, 6, 21.4, 1.4, 0.3], [15, 3.3, 6.6, 21.6, 1.15, 0.7]),
+        at(9.45, [19.8, 2.8, 4.9, 26, 1.6, 0.7], [18.8, 3.2, 5.4, 26, 1.25, 1.2]),
+        at(9.75, [22.6, 3.4, 7, 28.6, 1.5, 2.2], [21.6, 3.9, 8, 28.6, 1.5, 2.2]),
+        at(10.3, [26, 4.4, 8.4, 34.6, 0.8, 4], [25, 5, 9.4, 34, 0.8, 4]),
+      ],
+      [over(10.1, 4.8, -74.1, 1, 6, 7), ride(10.5, 9, 7, 2.6), ride(11.1, 9, 7, 2.6), ride(11.44, 6, 3.6, 1.5)],
+      [ride(11.64, 4.6, 2, 1.5), ride(12.2, 4.2, 1.1, -1.5), ride(12.7, 4.4, 1.7, 1.6), ride(13.08, 5.5, 3, 1)],
+      [ride(13.27, 9, 7, 3), ride(14.1, 9, 7.5, 3), over(14.45, 39.04, -77.49, 1.4, 5, 5)],
+      [
+        at(14.45, [2, 6.8, 4.5, 28, 3.9, 1], [-18, 9, 3, 28, 4, 1]),
+        at(14.85, [9, 5, -2.6, 28, 3.3, -5], [-6, 6.6, -1, 28, 3.6, -5]),
+        at(15.2, [18.2, 3.5, -7.2, 29, 1.6, -8], [15.6, 3.7, -7.4, 29, 1.5, -8]),
+        at(15.52, [23.4, 3, -7.9, 30, 2.1, -8], [21.8, 3.1, -7.9, 30, 2.2, -8]),
+        at(15.75, [30.2, 6, -7, 38.6, 0.8, -9.8], [29, 6.8, -7.4, 38, 0.9, -10.4]),
+        at(16.25, [32, 4, -8.7, 38, 1.45, -13.5], [30.2, 4.9, -8.2, 37.4, 1.1, -13.2]),
+        at(16.75, [40.6, 3.6, -8.3, 47.4, 1.45, -13.7], [38.4, 4.5, -7.7, 47.4, 1.1, -13.6]),
+        at(17.3, [43.6, 3.5, -8.4, 50, 1.45, -13.9], [41, 4.3, -7.7, 49.4, 1.1, -13.7]),
+        at(17.75, [54.4, 3.6, -8.2, 61.2, 1.45, -13.7], [52.4, 4.5, -7.5, 61, 1.1, -13.6]),
+        at(18.35, [57, 3.4, -8.4, 63.2, 1.45, -13.6], [54.6, 4.3, -7.7, 62.8, 1.1, -13.5]),
+        at(18.9, [55.2, 4.6, -7.8, 62, 1.15, -12.5], [54, 5, -7.8, 61.8, 0.8, -11.8]),
+        at(19.2, [42.4, 4.2, -7.6, 49, 0.8, -12.4], [41, 4.6, -7.4, 48.6, 0.8, -12.3]),
+        at(19.7, [57.6, 5.1, -8, 73.6, 3.4, -8], [62.5, 4.4, -11.8, 73.6, 3.5, -13.9]),
+        at(19.95, [58.6, 5, -8, 73.6, 3.4, -8], [62.5, 4.4, -6.5, 73.6, 3.5, -3]),
+        at(20.4, [70.5, 11.5, -6, 53, 0, -9], [72, 14, -7, 55, 0, -9]),
       ],
       [
-        at(9.9, [0, 4, 2.7, 0, 3.3, -0.7], [0, 4.2, 3.7, 0, 3.1, -0.7]),
-        at(10.6, [0, 3.95, 2.2, 0, 3.33, -0.7], [0, 4.1, 3.2, 0, 3.15, -0.7]),
+        at(20.5, [0, 4, 2.7, 0, 3.3, -0.7], [0, 4.2, 3.7, 0, 3.1, -0.7]),
+        at(21.2, [0, 3.95, 2.2, 0, 3.33, -0.7], [0, 4.1, 3.2, 0, 3.15, -0.7]),
       ],
-      [over(10.52, 3.6, -76.3, 0.6, 8, 9), over(11.42, 4.7, -74.1, 0.4, 9, 9)],
+      [over(21.12, 3.6, -76.3, 0.6, 8, 9), over(22.02, 4.7, -74.1, 0.4, 9, 9)],
       [
-        at(11.2, [-6.8, 6.6, 12.4, 3.4, 2.7, 0], [-5, 7.2, 18, 5, 2.6, 0]),
-        at(11.5, [-5, 5.9, 10, 3, 2.9, 0], [-3, 6.4, 14, 3.6, 2.8, 0]),
-        at(11.95, [0.1, 4.45, 2.6, 0, 4.05, -0.5], [0, 4.5, 5.2, 0, 3.75, -0.5]),
-        at(12.5, [0.05, 4.35, 2.15, 0, 4.12, -0.5], [0, 4.35, 4.8, 0, 3.8, -0.5]),
-        at(12.8, [5.2, 4.9, -1, 2.1, 3.2, -1], [5.4, 4.9, -1.3, 2.2, 3, -1]),
-        ride(13.1, 2.7, 0.9, 0.5), ride(13.5, 2.6, 0.7, 0.6),
-        at(13.77, [7.3, 5.5, 5.4, 9.4, 4.35, 1.8], [8.4, 5.6, 6.2, 9.4, 4.3, 1.8]),
-        at(14.8, [7.6, 5.6, 5, 9.3, 4.4, 1.8], [8.6, 5.6, 5.8, 9.3, 4.35, 1.8], 5),
-        at(15.15, [0.1, 4.45, 2.6, 0, 4.1, -0.5], [0, 4.5, 5, 0, 3.8, -0.5]),
-        at(15.95, [0.05, 4.35, 2.1, 0, 4.12, -0.5], [0, 4.35, 4.6, 0, 3.85, -0.5], 5),
-        at(16.17, [7.3, 5.5, 5.4, 9.4, 4.35, 1.8], [8.4, 5.6, 6.2, 9.4, 4.3, 1.8]),
-        at(16.75, [7.7, 4.6, 6.6, 9.7, 3.7, 1.2], [8.7, 4.6, 7.6, 9.5, 3.7, 1.2]),
-        at(17.35, [7.9, 3.9, 5.9, 9.5, 3.25, 1.2], [8.9, 3.9, 6.7, 9.3, 3.3, 1.2]),
-        at(17.95, [8.2, 3.9, 5.7, 9.7, 3.35, 1.2], [9, 4, 6.5, 9.5, 3.4, 1.2]),
-        at(18.3, [13, 4.9, 6.4, 11.8, 3.7, 1.1], [12.4, 4.9, 7.2, 11.8, 3.6, 1.1]),
-        at(19, [16.2, 5.2, 2.7, 14.8, 4, -2.4], [15.6, 5.2, 3.6, 14.8, 3.9, -2.4]),
-      ],
-      [
-        over(19.05, 17, -75, 6, 44, 38), over(19.7, 13, -76.5, 3, 50, 40, 11),
-        ride(20.1, 9, 7, 3), ride(20.75, 8.5, 6, 2.6), ride(21.09, 6, 3.6, 1.5),
-      ],
-      [ride(21.32, 3.2, 1, 0.42), ride(22.05, 3.2, 0.95, -0.42), ride(22.59, 3.2, 1, 0.3)],
-      [over(22.45, 29, -79.6, 0.5, 8, 9), over(23.2, 38.8, -77.5, 0.5, 8, 8)],
-      [
-        at(22.85, [6, 6.4, 0, 28, 3.7, 2.6], [-8, 7.8, 2, 28, 4.5, 2.6]),
-        at(23.3, [13, 4.4, 8, 28, 3.3, 9.4], [9.5, 4.6, 8.4, 28, 3.4, 9.6]),
-        at(23.75, [22.4, 3.8, 9, 31, 2.8, 10], [21, 3.8, 9.3, 31, 2.8, 10]),
-        at(24.1, [27.6, 3.9, 10.7, 34, 3.2, 8.9], [26.8, 4, 10.7, 34, 3.3, 9]),
-        at(24.7, [29.4, 3.8, 11.1, 34.4, 3.7, 8.3], [28.6, 3.9, 11.1, 34.2, 3.8, 8.3]),
+        at(21.8, [-6.8, 6.6, 12.4, 3.4, 2.7, 0], [-5, 7.2, 18, 5, 2.6, 0]),
+        at(22.1, [-5, 5.9, 10, 3, 2.9, 0], [-3, 6.4, 14, 3.6, 2.8, 0]),
+        at(22.55, [0.1, 4.45, 2.6, 0, 4.05, -0.5], [0, 4.5, 5.2, 0, 3.75, -0.5]),
+        at(23.1, [0.05, 4.35, 2.15, 0, 4.12, -0.5], [0, 4.35, 4.8, 0, 3.8, -0.5]),
+        at(23.4, [5.2, 4.9, -1, 2.1, 3.2, -1], [5.4, 4.9, -1.3, 2.2, 3, -1]),
+        ride(23.7, 2.7, 0.9, 0.5), ride(24.1, 2.6, 0.7, 0.6),
+        at(24.37, [7.3, 5.5, 5.4, 9.4, 4.35, 1.8], [8.4, 5.6, 6.2, 9.4, 4.3, 1.8]),
+        at(25.4, [7.6, 5.6, 5, 9.3, 4.4, 1.8], [8.6, 5.6, 5.8, 9.3, 4.35, 1.8], 5),
+        at(25.75, [0.1, 4.45, 2.6, 0, 4.1, -0.5], [0, 4.5, 5, 0, 3.8, -0.5]),
+        at(26.55, [0.05, 4.35, 2.1, 0, 4.12, -0.5], [0, 4.35, 4.6, 0, 3.85, -0.5], 5),
+        at(26.77, [7.3, 5.5, 5.4, 9.4, 4.35, 1.8], [8.4, 5.6, 6.2, 9.4, 4.3, 1.8]),
+        at(27.35, [7.7, 4.6, 6.6, 9.7, 3.7, 1.2], [8.7, 4.6, 7.6, 9.5, 3.7, 1.2]),
+        at(27.95, [7.9, 3.9, 5.9, 9.5, 3.25, 1.2], [8.9, 3.9, 6.7, 9.3, 3.3, 1.2]),
+        at(28.55, [8.2, 3.9, 5.7, 9.7, 3.35, 1.2], [9, 4, 6.5, 9.5, 3.4, 1.2]),
+        at(28.9, [13, 4.9, 6.4, 11.8, 3.7, 1.1], [12.4, 4.9, 7.2, 11.8, 3.6, 1.1]),
+        at(29.6, [16.2, 5.2, 2.7, 14.8, 4, -2.4], [15.6, 5.2, 3.6, 14.8, 3.9, -2.4]),
       ],
       [
-        at(24.85, [3.4, 5.7, 6.2, 0, 3.2, -0.6], [1.8, 5.6, 7.6, 0, 3.1, -0.6]),
-        at(25.35, [0.2, 4.05, 2.6, 0, 3.3, -0.7], [0, 4.2, 3.7, 0, 3.1, -0.7]),
-        at(25.6, [0.4, 4.1, 2.6, 0.2, 3.3, -0.7], [0.3, 4.3, 3.7, 0.2, 3.1, -0.7]),
-        at(25.85, [4.2, 4.7, 2.4, 1.9, 3.1, -1.2], [3.9, 4.9, 3.5, 1.9, 3.1, -1.2]),
-        at(26.25, [5.2, 5.3, 1.9, 3.6, 4.7, -2.2], [4.7, 5.4, 2.8, 3.5, 4.6, -2.2]),
+        over(29.65, 17, -75, 6, 44, 38), over(30.3, 13, -76.5, 3, 50, 40, 11),
+        ride(30.7, 9, 7, 3), ride(31.35, 8.5, 6, 2.6), ride(31.69, 6, 3.6, 1.5),
       ],
-      [over(26.3, 6.2, -75.4, 2, 9, 9), over(26.9, 6.6, -75.2, 1.5, 11, 12), over(27.6, 9.5, -75.4, 2, 17, 20)],
+      [ride(31.92, 3.2, 1, 0.42), ride(32.65, 3.2, 0.95, -0.42), ride(33.19, 3.2, 1, 0.3)],
+      [over(33.05, 29, -79.6, 0.5, 8, 9), over(33.8, 38.8, -77.5, 0.5, 8, 8)],
       [
-        at(27.6, [-14.2, 5.7, 7.6, -9, 3.5, -0.4], [-11.6, 5.8, 9.4, -9.6, 3.4, -0.4]),
-        at(28.1, [-9.9, 4.45, 2.6, -10, 4.05, -0.5], [-10, 4.5, 5.1, -10, 3.75, -0.5]),
-        at(28.55, [-9.95, 4.35, 2.2, -10, 4.12, -0.5], [-10, 4.35, 4.8, -10, 3.8, -0.5]),
-        at(28.77, [-3.8, 4.6, 2.4, -7.2, 1.8, -1.6], [-4.4, 5, 3, -7.4, 1.8, -1.6]),
-        ride(29.15, 2.9, 1.1, 0.7, 'mgmt'), ride(29.43, 2.7, 0.8, 0.6, 'mgmt'),
-        at(29.57, [7.3, 5.2, 6.4, 9.7, 4.1, 1.5], [8.6, 5.3, 7.4, 9.6, 4, 1.5]),
-        at(30.15, [8.7, 4.2, 6.2, 10.6, 3.4, 1.2], [9.7, 4.2, 7, 10.5, 3.4, 1.2]),
-        at(30.7, [9.9, 3.6, 5.2, 11.1, 2.6, 1.2], [10.4, 3.7, 5.8, 11, 2.7, 1.2]),
+        at(33.45, [6, 6.4, 0, 28, 3.7, 2.6], [-8, 7.8, 2, 28, 4.5, 2.6]),
+        at(33.9, [12, 4.6, 7.4, 28, 3.3, 9.4], [8, 5, 8, 28, 3.4, 9.6]),
+        at(34.3, [19.6, 3.6, 9.4, 30, 1.6, 9.4], [18, 3.7, 9.8, 30, 1.7, 9.8]),
+        at(34.72, [26.6, 3.7, 10.6, 33.6, 1.1, 7.4], [24.6, 4.4, 11.4, 33.4, 0.7, 7.1]),
+        at(35.2, [33.2, 4.4, 12, 40.8, 1.1, 8.2], [31.5, 5.3, 13, 40.6, 1, 7.8]),
+        at(35.72, [34.6, 4.2, 11.6, 41.6, 1.5, 8], [33.2, 4.8, 12.2, 41.4, 1.5, 8]),
+        at(35.98, [40.4, 7.4, 14.4, 43.2, -0.6, 7.6], [40.2, 8.2, 14.8, 42.9, -0.4, 7.6]),
+        at(36.25, [41.2, 5.6, 12.6, 46.9, -0.5, 6], [40.6, 6.6, 13.6, 45.6, -0.2, 6.6]),
+        at(36.6, [45.6, 4.2, 9.8, 52.2, 0.2, 4], [44.6, 5, 10.8, 52.2, 0.7, 4]),
+        at(37.2, [49.6, 3.6, 8.6, 55.6, 1.2, 4], [47.2, 4.5, 10, 55, 1.2, 3.5]),
       ],
-      [over(30.7, 8, -74.5, 3, 20, 22), over(PLAY, 11, -76.5, 2, 58, 44, 5)],
+      [
+        at(37.35, [3.4, 5.7, 6.2, 0, 3.2, -0.6], [1.8, 5.6, 7.6, 0, 3.1, -0.6]),
+        at(37.85, [0.2, 4.05, 2.6, 0, 3.3, -0.7], [0, 4.2, 3.7, 0, 3.1, -0.7]),
+        at(38.1, [0.4, 4.1, 2.6, 0.2, 3.3, -0.7], [0.3, 4.3, 3.7, 0.2, 3.1, -0.7]),
+        at(38.35, [4.2, 4.7, 2.4, 1.9, 3.1, -1.2], [3.9, 4.9, 3.5, 1.9, 3.1, -1.2]),
+        at(38.75, [5.2, 5.3, 1.9, 3.6, 4.7, -2.2], [4.7, 5.4, 2.8, 3.5, 4.6, -2.2]),
+      ],
+      [over(38.8, 6.2, -75.4, 2, 9, 9), over(39.4, 6.6, -75.2, 1.5, 11, 12), over(40.1, 9.5, -75.4, 2, 17, 20)],
+      [
+        at(40.1, [-14.2, 5.7, 7.6, -9, 3.5, -0.4], [-11.6, 5.8, 9.4, -9.6, 3.4, -0.4]),
+        at(40.6, [-9.9, 4.45, 2.6, -10, 4.05, -0.5], [-10, 4.5, 5.1, -10, 3.75, -0.5]),
+        at(41.05, [-9.95, 4.35, 2.2, -10, 4.12, -0.5], [-10, 4.35, 4.8, -10, 3.8, -0.5]),
+        at(41.27, [-3.8, 4.6, 2.4, -7.2, 1.8, -1.6], [-4.4, 5, 3, -7.4, 1.8, -1.6]),
+        ride(41.65, 2.9, 1.1, 0.7, 'mgmt'), ride(41.93, 2.7, 0.8, 0.6, 'mgmt'),
+        at(42.07, [7.3, 5.2, 6.4, 9.7, 4.1, 1.5], [8.6, 5.3, 7.4, 9.6, 4, 1.5]),
+        at(42.65, [8.7, 4.2, 6.2, 10.6, 3.4, 1.2], [9.7, 4.2, 7, 10.5, 3.4, 1.2]),
+        at(43.2, [9.9, 3.6, 5.2, 11.1, 2.6, 1.2], [10.4, 3.7, 5.8, 11, 2.7, 1.2]),
+      ],
+      [over(43.2, 8, -74.5, 3, 20, 22), over(PLAY, 9.5, -76.5, 2, 58, 44, 3, -85)],
     ]
   }
 
@@ -513,10 +576,11 @@ export class World {
       case 'patch': return f([7.3, 5.5, 5.4, 9.4, 4.35, 1.8], [8.4, 5.6, 6.2, 9.4, 4.3, 1.8])
       case 'ges': case 'idn': return f([8.7, 4.2, 6.2, 10.6, 3.4, 1.2], [9.7, 4.2, 7, 10.5, 3.4, 1.2])
       case 'wan': return f([15.6, 5.4, 5.8, 12.8, 3.7, 0], [14.4, 5.4, 7, 12.9, 3.6, 0])
-      case 'app': return f([28.6, 3.9, -7.3, 35.2, 3.2, -9.5])
-      case 'dev': return f([28, 3.9, 10.9, 34.2, 3.3, 8.7])
-      case 'stg': return f([28, 3.9, 9.1, 34.2, 3.3, 11.3])
-      case 'webIn': case 'vpnIn': return this.chase(leg.curve, u, 4.6, 1.5, 0.8)
+      case 'edge': case 'waf': case 'orig': return this.chase(leg.curve, u, 5.4, 2.1, 3)
+      case 'igw': case 'vpnIn': return this.chase(leg.curve, u, 5.6, 2.1, 0.6)
+      case 'alb': case 'app': case 'db': return this.chase(leg.curve, u, 6, 2.7, 3)
+      case 'tgw': case 'dev': return this.chase(leg.curve, u, 6, 2.8, 2.8)
+      case 'stg': return this.chase(leg.curve, u, 6, 2.8, -2.8)
       case 'mar': return this.chase('mar', u, leg.mood === 'sealed' ? 3.2 : 4.6, leg.mood === 'sealed' ? 1 : 1.9, leg.mood === 'sealed' ? 0.42 : 1.5)
       case 'desk': case 'mgmt': return this.chase(leg.curve, u, 3, 1.1, 0.6)
       default: return this.chase(leg.curve, u, 9, 7, 3, dir === -1 ? 1 : 1)
@@ -528,8 +592,8 @@ export class World {
   private place(leg: RunLeg, x: number) {
     const u = this.progress(leg, x), c = curves[leg.curve], len = c.getLength(), set = this.sets.places[setOf[leg.curve]]
     const back = !!leg.range && leg.range[1] < leg.range[0], fade = set.packet * 1.9
-    const start = ['dev', 'stg'].includes(leg.curve) ? 1 : step(0, fade, u * len)
-    const end = (leg.curve === 'vpnIn' ? 1 : step(0, fade, (1 - u) * len)) * (leg.trip.kind === 'icmp' ? 1 - step(0.86, 1, x) : 1)
+    const start = step(0, fade, u * len)
+    const end = step(0, fade, (1 - u) * len) * (leg.trip.kind === 'icmp' ? 1 - step(0.86, 1, x) : 1)
     const size = Math.min(start, end)
     const g = this.packet.group
     c.getPointAt(u, g.position)
@@ -604,10 +668,15 @@ export class World {
 
   // ---------- Prueba libre ----------
 
-  send(route: { legs: RunLeg[]; ok: boolean }, end: () => void) {
+  /** Deja el paquete esperando en el mapa, en su punto de partida. */
+  wait(leg: RunLeg) {
+    const from = (this.sets.places.geo.packet * 1.95) / curves[leg.curve].getLength()
+    this.idle = { ...leg, range: [from, 1] }
+  }
+  send(route: { legs: RunLeg[]; ok: boolean }, end: () => void, tell: (leg: RunLeg) => void) {
     const first = setOf[route.legs[0].curve]
     this.jump()
-    this.run = { legs: route.legs, ok: route.ok, i: 0, x: 0, wait: 0, km: 0, set: first, end }
+    this.run = { legs: route.legs, ok: route.ok, i: 0, x: 0, wait: 0, km: 0, set: first, end, tell, told: -1 }
   }
   /** Congela lo que se está viendo como punto de partida del paso. */
   private jump() {
@@ -622,6 +691,7 @@ export class World {
     const [a, z] = leg.range ?? [0, 1]
     let size = 0
     if (r.i < r.legs.length) {
+      if (r.told !== r.i && (!this.cut || this.cut.x > 0.5)) { r.told = r.i; r.tell(leg) }
       if (!this.slots && (!this.cut || this.cut.x > 0.6)) r.x += dt / clamp((curves[leg.curve].getLength() * Math.abs(z - a)) / 11, 1.15, 3)
       size = this.place(leg, r.x)
       if (r.x >= 1) {
@@ -728,7 +798,7 @@ export class World {
       if (leg) {
         size = this.place(leg, (t - leg.from) / (leg.to - leg.from))
         if (kmOf(leg.curve)) hud = this.count(leg.before + kmOf(leg.curve) * this.here!.u)
-      }
+      } else if (this.idle && t > PLAY - 0.35) size = this.place(this.idle, 0) * step(PLAY - 0.35, PLAY - 0.05, t)
     }
     this.packetSize = size
     if (size <= 0.01) {
@@ -752,6 +822,8 @@ export class World {
     this.lastCam = side.cam
     const k = this.crossing ? 1 - Math.abs(this.crossing.k * 2 - 1) : 0
 
+    this.sets.live[side.set]?.(this.reach(t))
+    if (this.crossing) { const o = this.crossing.k < 0.5 ? this.crossing.b : this.crossing.a; this.sets.live[o.set]?.(this.reach(t)) }
     this.lights(t, dt)
     this.enter(side.set)
     this.aim(side.cam, side.set)
@@ -764,8 +836,25 @@ export class World {
   private kind(a: SetId, b: SetId): Passage {
     if (this.still) return 'fundido'
     // Con el paquete ya en la fibra, se sale por el puerto; si no, por el techo abierto
-    if (a === 'oficina' && b === 'geo' && (this.run || this.t < 20)) return 'puerto'
+    if (a === 'oficina' && (b === 'geo' || b === 'borde') && (this.run || this.t < 30.6)) return 'puerto'
     return passageOf(a, b)
+  }
+  /** Hasta dónde ha llegado el paquete en cada tramo, para que tableros y reglas respondan a él. */
+  private reach(t: number): Reach {
+    const run = this.run
+    const of = (id: CurveId, back: boolean) => {
+      let best = 0
+      const list: RunLeg[] = run ? run.legs : legs
+      list.forEach((l, i) => {
+        if (l.curve !== id || (!!l.range && l.range[1] < l.range[0]) !== back) return
+        const x = run ? (i < run.i ? 1 : i === run.i ? run.x : 0) : (t - (l as Leg).from) / ((l as Leg).to - (l as Leg).from)
+        if (x <= 0) return
+        const u = this.progress(l, x)
+        best = Math.max(best, back ? 1 - u : u)
+      })
+      return best
+    }
+    return { go: (c) => of(c, false), back: (c) => of(c, true), log: run ? 0 : clamp((t - 19.35) / 1), clock: this.clock }
   }
   private count(km: number): Hud { return { km, ms: km / KM_PER_MS } }
 
@@ -775,12 +864,11 @@ export class World {
     const ease = run ? 1 - Math.exp(-dt * 9) : 1
 
     // Puerta de AWS: solo abre para lo que llega por el túnel
-    const want = run ? (leg?.curve === 'vpnIn' ? step(0.5, 0.78, run.x) : leg?.curve === 'dev' || leg?.curve === 'stg' || (run.i >= run.legs.length && run.set === 'aws') ? 1 : 0) : step(23.35, 23.6, t) * (1 - step(25.05, 25.15, t))
-    this.gateOn.mood += (want - this.gateOn.mood) * ease
-    this.gateOn.open += ((run ? want : step(23.5, 23.8, t) * (1 - step(25.05, 25.15, t))) - this.gateOn.open) * ease
+    const want = run ? (leg?.curve === 'vpnIn' ? step(0.42, 0.62, run.x) : run.set === 'nube' ? 1 : 0) : step(34.2, 34.38, t)
+    this.gateOn += (want - this.gateOn) * ease
     const col = this.cloudGate.uniforms.uColor.value as THREE.Color
-    col.set('#ff2f24').lerp(new THREE.Color('#33ff8c'), this.gateOn.mood)
-    this.cloudGate.uniforms.uOpen.value = this.gateOn.open
+    col.set('#ff2f24').lerp(new THREE.Color('#33ff8c'), this.gateOn)
+    this.cloudGate.uniforms.uOpen.value = this.gateOn
     this.cloudGate.uniforms.uTime.value = this.firewall.uniforms.uTime.value = this.clock
 
     // Firewall de la oficina
@@ -792,9 +880,9 @@ export class World {
         if (leg.trip.kind === 'icmp') hit = Math.max(0.01, run.x)
       }
     } else {
-      show = step(13.7, 13.9, t) * (1 - step(14.8, 15, t)) + step(16.1, 16.2, t) * (1 - step(16.75, 16.95, t)) + step(29.5, 29.6, t) * (1 - step(30.05, 30.15, t))
-      pass = t > 15.25 ? 1 : 0
-      hit = t < 15.25 ? clamp((t - 14.17) / 0.5) : 0
+      show = step(24.3, 24.5, t) * (1 - step(25.4, 25.6, t)) + step(26.7, 26.8, t) * (1 - step(27.35, 27.55, t)) + step(42, 42.1, t) * (1 - step(42.55, 42.65, t))
+      pass = t > 25.85 ? 1 : 0
+      hit = t < 25.85 ? clamp((t - 24.77) / 0.5) : 0
     }
     const fw = this.firewall.uniforms
     fw.uShow.value += (show - fw.uShow.value) * ease
@@ -803,7 +891,7 @@ export class World {
     fw.uOpen.value = pass
     fw.uHit.value = hit >= 1 ? 0 : hit
 
-    const greet = run ? 0 : Math.max(step(17.33, 17.45, t) * (1 - step(18.05, 18.25, t)), step(30.37, 30.49, t))
+    const greet = run ? 0 : Math.max(step(27.93, 28.05, t) * (1 - step(28.65, 28.85, t)), step(42.87, 42.99, t))
     const done = run && run.ok && run.set === 'oficina' && run.i >= run.legs.length ? 1 : 0
     this.greet += (Math.max(greet, done) - this.greet) * ease
 
@@ -812,13 +900,13 @@ export class World {
     const site = run ? run.legs.some((l) => l.trip.site) : false
     for (const tu of this.tunnels) {
       let to = 0
-      if (tu.id === 'gOfi') to = t < 18.95 ? 0 : clamp((t - 19.17) / 0.16)
-      else if (tu.id === 'gMar') to = t < 18.95 ? 0 : clamp((t - 19.33) / 0.24)
-      else if (tu.id === 'gNorte') to = t < 18.95 ? 0 : clamp((t - 19.57) / 0.2)
-      else if (tu.id === 'mar') to = run ? Number(site) : Number(t > 20.75)
-      else if (tu.id === 'vpnIn') to = run ? Number(site) : Number(t > 20.75)
-      else if (tu.id === 'ana') to = run ? Number(home) : step(25.5, 25.75, t)
-      else if (tu.id === 'gAna') to = run ? Number(home) : t > 25.75 && t < 30.65 ? step(26.25, 26.5, t) : 0
+      if (tu.id === 'gOfi') to = t < 29.55 ? 0 : clamp((t - 29.77) / 0.16)
+      else if (tu.id === 'gMar') to = t < 29.55 ? 0 : clamp((t - 29.93) / 0.24)
+      else if (tu.id === 'gNorte') to = t < 29.55 ? 0 : clamp((t - 30.17) / 0.2)
+      else if (tu.id === 'mar') to = run ? Number(site) : Number(t > 31.35)
+      else if (tu.id === 'vpnIn' || tu.id === 'vpn2') to = run ? Number(site) : Number(t > 31.35)
+      else if (tu.id === 'ana') to = run ? Number(home) : step(38, 38.25, t)
+      else if (tu.id === 'gAna') to = run ? Number(home) : t > 38.25 && t < 43.15 ? step(38.75, 39, t) : 0
       tu.mesh.visible = to > 0.003
       const u = tu.mat.uniforms
       u.uTo.value = to
@@ -829,10 +917,10 @@ export class World {
 
   /** Luces que dependen de lo que pasa en cada lugar. */
   private accent(id: SetId) {
-    if (id === 'aws') {
+    if (id === 'nube') {
       this.gateLight.position.set(GATE.x - 1.6, 2.6, GATE.z)
       this.gateLight.color.copy(this.cloudGate.uniforms.uColor.value)
-      this.gateLight.intensity = 14 + this.gateOn.mood * 10
+      this.gateLight.intensity = 14 + this.gateOn * 10
     } else if (id === 'oficina') {
       const fw = this.firewall.uniforms, hit = fw.uHit.value
       this.gateLight.position.copy(FIREWALL).add(V(0, 0.3, 0.8))
@@ -847,12 +935,12 @@ export class World {
   private screens(t: number) {
     const type = (s: string, a: number, b: number) => s.slice(0, Math.round(clamp((t - a) / (b - a)) * s.length))
     const s = this.sets.screens, mail = 'ana@empresa.com', run = this.run
-    s.buyer.set(run ? 'www.empresa.com' : type('www.empresa.com', 1.02, 1.5), run ? 1 : t < 1.6 ? 0 : t < 9.8 ? 1 : 2)
+    s.buyer.set(run ? 'www.empresa.com' : type('www.empresa.com', 1.02, 1.5), run ? 1 : t < 1.6 ? 0 : t < 20.4 ? 1 : 2)
     s.dev.set(
-      type('dev.empresa.com', 11.95, 12.37), t < 12.45 ? 0 : t < 14.25 ? 1 : t < 18.05 ? 2 : t < 24.65 ? 1 : 3,
-      t < 15 || t > 24.65 ? 0 : t < 15.97 ? 1 : t < 17.95 ? 2 : 3, type(mail, 15.2, 15.65), Math.round(clamp((t - 15.67) / 0.24) * 10),
+      type('dev.empresa.com', 22.55, 22.97), t < 23.05 ? 0 : t < 24.85 ? 1 : t < 28.65 ? 2 : t < 35.25 ? 1 : 3,
+      t < 25.6 || t > 35.25 ? 0 : t < 26.57 ? 1 : t < 28.55 ? 2 : 3, type(mail, 25.8, 26.25), Math.round(clamp((t - 26.27) / 0.24) * 10),
     )
-    s.remote.set(type(mail, 25, 25.25), Math.round(clamp((t - 25.25) / 0.16) * 10), t < 25.45 ? 0 : t < 25.55 ? 1 : 2)
+    s.remote.set(type(mail, 37.5, 37.75), Math.round(clamp((t - 37.75) / 0.16) * 10), t < 37.95 ? 0 : t < 38.05 ? 1 : 2)
     s.payroll.set(1)
   }
 
@@ -875,23 +963,27 @@ export class World {
   /** Nombres del mapa: cada uno busca un lado libre y, si no lo hay, se esconde. */
   private labels(t: number, k: number) {
     const all = t > PLAY - 0.4 && !this.run
-    const wide = t > 19.05 && t < 19.85 && !this.run
+    const wide = t > 29.65 && t < 30.45 && !this.run
     const on = this.active === 'geo' && k < 0.5 && this.opened < 0.05
     const floor = this.h * (all ? lerp(0.7, 0.6, this.portrait) : this.run ? lerp(0.68, 0.58, this.portrait) : 0.76)
-    const taken: number[][] = [[0, floor, all || this.run ? this.w : this.w * lerp(0.52, 1, this.portrait), this.h]]
+    const taken: number[][] = [[0, floor, this.w * lerp(0.55, 1, this.portrait), this.h]]
     if (this.packet.group.visible) {
       const c = this.packet.group.position.clone().project(this.camera), x = (c.x * 0.5 + 0.5) * this.w, y = (0.5 - c.y * 0.5) * this.h
-      const r = Math.min(this.w, this.h) * 0.2
+      const r = all ? 34 : Math.min(this.w, this.h) * 0.2
       taken.push([x - r, y - r - 40, x + r, y + r])
     }
+    // En la prueba libre, de los tres puntos de partida solo se nombra el escogido
+    const same = (a: readonly number[], b: readonly number[]) => a[0] === b[0] && a[1] === b[1]
+    const start = all && this.idle ? routes[this.idle.curve as GeoCurve][0] : null
+    const starts = [spots.cali, spots.medellin, spots.bogota]
     for (const l of this.hooks.labels) {
       let o = 0
-      if (on) {
+      if (on && !(start && !same(l.at, start) && starts.some((s) => same(l.at, s)))) {
         const p = globe(l.at[0], l.at[1], 0.2), v = p.clone().project(this.camera)
         const close = this.packet.group.visible ? 1 - step(9, 15, p.distanceTo(this.packet.group.position)) : 0
         if (v.z < 1 && Math.abs(v.x) < 0.97 && Math.abs(v.y) < 0.95 && (all || wide || close > 0)) {
           l.w ||= l.el.offsetWidth; l.h ||= l.el.offsetHeight
-          const w = l.w, h = l.h, x = (v.x * 0.5 + 0.5) * this.w, y = (0.5 - v.y * 0.5) * this.h, g = 12
+          const w = l.w, h = l.h, x = (v.x * 0.5 + 0.5) * this.w, y = (0.5 - v.y * 0.5) * this.h, g = start && same(l.at, start) ? 44 : 12
           const sides = [[x - w / 2, y - h - g], [x + g, y - h / 2], [x - w - g, y - h / 2], [x - w / 2, y + g]]
           const free = ([a, b]: number[]) => a > 8 && a + w < this.w - 8 && b > 8 && taken.every((q) => a + w + 6 < q[0] || a > q[2] + 6 || b + h + 2 < q[1] || b > q[3] + 2)
           const side = l.side !== undefined && free(sides[l.side]) ? l.side : sides.findIndex(free)

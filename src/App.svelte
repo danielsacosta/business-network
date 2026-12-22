@@ -14,11 +14,12 @@
   let t = $state(0)
   let open = $state.raw<Trip | null>(null)
   let tried = $state(false)
+  let choosing = $state(false)
 
   let hud = $state.raw<Hud | null>(null)
 
   const places: { role?: string; name: string; at: [number, number]; el?: HTMLElement }[] = $state([
-    { role: 'Oficina', name: 'Bogotá', at: spots.bogota },
+    { role: 'Oficina y borde de AWS', name: 'Bogotá', at: spots.bogota },
     { role: 'Casa de Ana', name: 'Medellín', at: spots.medellin },
     { role: 'Cliente', name: 'Cali', at: spots.cali },
     { name: 'Cartagena', at: spots.cartagena },
@@ -78,7 +79,7 @@
 </script>
 
 <canvas bind:this={canvas} aria-hidden="true" class={{ ready: world }}></canvas>
-<div class="shade" aria-hidden="true" style:opacity={open || playing ? 0 : 1}></div>
+<div class="shade" aria-hidden="true" style:opacity={open ? 0 : 1}></div>
 
 <main style:height="calc({END + 1} * 100svh)">
   <div class={['words', { hidden: open }]}>
@@ -92,12 +93,12 @@
       </p>
     </div>
     {#each captions as c (c.from)}
-      <p class="caption" style:opacity={show(c.from, c.to)}>{c.text}</p>
+      <p class="phrase caption" style:opacity={show(c.from, c.to)}>{c.text}</p>
     {/each}
   </div>
 </main>
 
-<div class="places" aria-hidden="true">
+<div class={['places', { hidden: choosing }]} aria-hidden="true">
   {#each places as p (p.name)}<span bind:this={p.el}>{#if p.role}<b>{p.role}</b>{/if}{p.name}</span>{/each}
 </div>
 
@@ -110,7 +111,7 @@
   <span>Ábrelo</span>
 </button>
 
-<Explorer {world} active={playing && !open} />
+<Explorer {world} active={playing && !open} bind:choosing />
 
 {#if open && world}
   <PacketView {world} trip={open} onclose={() => (open = null)} />
@@ -131,7 +132,6 @@
   .wait { animation: wait 1.8s ease-in-out infinite; }
   @keyframes wait { 50% { opacity: 0.45; } }
   .retry { font: inherit; font-weight: 650; padding: 0; border: 0; background: none; color: var(--amber); text-decoration: underline; text-underline-offset: 0.2em; cursor: pointer; pointer-events: auto; }
-  .caption { max-width: 18ch; font-size: clamp(2rem, 4.4vw, 4.2rem); font-weight: 700; font-stretch: 112%; letter-spacing: -0.03em; line-height: 1; text-wrap: balance; }
 
   .hud { position: fixed; z-index: 1; margin: 0; right: clamp(1.25rem, 5vw, 5rem); bottom: calc(clamp(2rem, 7vh, 4.5rem) + env(safe-area-inset-bottom)); text-align: right; opacity: 0; transition: opacity 0.35s; pointer-events: none; font-variant-numeric: tabular-nums; }
   .hud.on { opacity: 1; }
@@ -139,6 +139,7 @@
   .hud b, .hud span { text-shadow: 0 0 14px #07090d, 0 0 5px #07090d; }
   .hud span { color: var(--text); }
   @media (max-width: 900px) { .hud { right: auto; left: 1.25rem; top: calc(1.4rem + env(safe-area-inset-top)); bottom: auto; text-align: left; } }
+  .places { transition: opacity 0.2s; }
   .places b { display: block; font-weight: 700; font-size: 1.1em; }
   .places span { text-align: center; line-height: 1.2; position: fixed; top: 0; left: 0; opacity: 0; pointer-events: none; font-weight: 620; white-space: nowrap; text-shadow: 0 0 12px #07090d, 0 0 4px #07090d; }
 

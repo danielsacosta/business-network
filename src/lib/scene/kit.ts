@@ -97,6 +97,8 @@ export function materials() {
     amberLine: new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffb13d').multiplyScalar(1.5) }),
     blueLine: new THREE.MeshBasicMaterial({ color: new THREE.Color('#5ab6ff').multiplyScalar(1.5) }),
     whiteLine: new THREE.MeshBasicMaterial({ color: new THREE.Color('#e6f2ff').multiplyScalar(1.3) }),
+    greenLine: new THREE.MeshBasicMaterial({ color: new THREE.Color('#5fe39a').multiplyScalar(1.3) }),
+    dimLine: new THREE.MeshBasicMaterial({ color: new THREE.Color('#7d93ad').multiplyScalar(0.7) }),
     bulb: new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffc98a').multiplyScalar(2.4) }),
     tubeLight: new THREE.MeshBasicMaterial({ color: new THREE.Color('#cfe4ff').multiplyScalar(1.5) }),
   }
@@ -157,7 +159,7 @@ export class Builder {
   build(scene: THREE.Object3D) {
     for (const [name, list] of this.buckets) {
       const mesh = new THREE.Mesh(mergeGeometries(list), this.mats[name])
-      const lit = !['bulb', 'tubeLight', 'amberLine', 'blueLine', 'whiteLine'].includes(name)
+      const lit = !['bulb', 'tubeLight', 'amberLine', 'blueLine', 'whiteLine', 'greenLine', 'dimLine'].includes(name)
       mesh.castShadow = lit && name !== 'floor' && name !== 'wall' && name !== 'wallWarm' && name !== 'clear'
       mesh.receiveShadow = lit
       scene.add(mesh)

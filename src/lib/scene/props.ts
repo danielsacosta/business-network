@@ -404,16 +404,3 @@ export function repeater(b: Builder, p: THREE.Vector3, dir: THREE.Vector3) {
   }
   for (const k of [-0.5, 0, 0.5]) piece('steel', 0.355, 0.355, 0.05, k)
 }
-
-/** Equipo de red de media altura, sobre un pedestal. La fibra entra por abajo, al frente. */
-export function hub(b: Builder) {
-  b.box('chassis', 1.5, 0.14, 1.7, 0, 0.07, 0)
-  b.round('black', 1.3, 1.4, 1.5, 0, 0.83, 0, 0.05)
-  b.box('face', 0.02, 0.3, 1.36, -0.65, 0.32, 0)
-  b.box('mesh', 0.02, 0.4, 1.3, -0.655, 0.74, 0)
-  for (let i = 0; i < 6; i++) b.led('#4dff88', -0.66, 1.38, -0.5 + i * 0.2, i % 2 ? 9 : 5, 0.04)
-  for (let i = 0; i < 5; i++) b.pose(new THREE.Vector3(HUB_PORT.x, HUB_PORT.y, -0.5 + i * 0.25), -Math.PI / 2, 0, 1, () => scPort(b, i !== 2))
-  for (const s of [-1, 1]) for (const y of [0.22, 0.42]) b.cyl('steel', 0.022, 0.022, 0.012, -0.662, y, s * 0.62, 0, Math.PI / 2, 10)
-  b.box('steel', 1.32, 0.05, 1.52, 0, 1.55, 0)
-}
-export const HUB_PORT = new THREE.Vector3(-0.662, 0.32, 0)

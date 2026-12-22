@@ -1,54 +1,14 @@
 import * as THREE from 'three'
 import { routes, type LatLon } from '../geo'
-import { setOf, type CurveId, type SetId } from '../story'
+import type { SetId } from '../story'
+import { OFF, V, cable, curve, curves, near, put, type Place } from './base'
+import { edge, prod, vpn, type Live } from './cloud'
 import { Builder, Screen, sign, type MatName, type Mats } from './kit'
 import mapa from './mapa.json'
 import { portal } from './passage'
 import * as P from './props'
 import { drawBuyer, drawDev, drawPayroll, drawRemote } from './screens'
 
-const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z)
-type Light = [color: string, power: number, at: THREE.Vector3, reach: number]
-type Spot = [color: string, power: number, at: THREE.Vector3, to: THREE.Vector3, angle: number]
-export interface Place {
-  group: THREE.Group
-  back: string
-  fog: number
-  hemi: [string, string, number]
-  spots: [Spot, Spot]
-  screen: Light
-  fill: Light
-  /** tamaño del paquete y cuánto flota sobre el cable */
-  packet: number
-  float: number
-}
-export const curves = {} as Record<CurveId, THREE.CatmullRomCurve3>
-const curve = (id: CurveId, pts: THREE.Vector3[]) => {
-  const c = new THREE.CatmullRomCurve3(pts, false, 'centripetal')
-  c.arcLengthDivisions = 400
-  curves[id] = c
-}
-const OFF: Spot = ['#000', 0, V(0, 10, 0), V(0, 0, 0), 0.5]
-const put = (g: THREE.Group, m: THREE.Mesh, x: number, y: number, z: number, ry = 0) => { m.position.set(x, y, z); m.rotation.y = ry; g.add(m) }
-
-function cable(b: Builder, id: CurveId, mat: MatName, r: number, a = 0, z = 1, trimA = 0.25, trimZ = 0.25) {
-  const c = curves[id], len = c.getLength(), pts: THREE.Vector3[] = []
-  const lo = Math.max(a, a + trimA / len), hi = Math.min(z, z - trimZ / len), n = Math.min(320, Math.ceil(len * (hi - lo) * 9))
-  for (let i = 0; i <= n; i++) {
-    const p = c.getPointAt(lo + ((hi - lo) * i) / n)
-    if (setOf[id] === 'oficina') p.y = Math.max(p.y, r + 0.004) // reposa en el piso, no lo atraviesa
-    pts.push(p)
-  }
-  b.add(mat, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), n * 2, r, 12))
-}
-/** En qué parte de la curva queda un punto, de 0 a 1. */
-function near(id: CurveId, p: THREE.Vector3) {
-  let best = 0, d = Infinity
-  for (let i = 0; i <= 600; i++) { const e = curves[id].getPointAt(i / 600).distanceTo(p); if (e < d) { d = e; best = i / 600 } }
-  return best
-}
-
-export const GATE = V(27.5, 0, 10), OPEN = V(27.5, 0, -8)
 export const PORT = V(14.68, 3.68, -2.43)
 export const RACK = V(10, 0, 1.2)
 export const SWITCH_Y = 5, ROUTER_Y = 3.9
@@ -346,7 +306,6 @@ function map(leds: { value: number }[], small: boolean) {
   }
   line('gCli', '#ffb04a', 0.9)
   line('gAna', '#ffb04a', 0.9)
-  line('gAnaN', '#ffb04a', 0.9)
   line('gOfi', '#ffb04a', 0.9)
   line('gMar', '#59c8ff', 1.1, 0.06)
   line('gNorte', '#ffb04a', 0.9)
@@ -434,96 +393,12 @@ function sea(mats: Mats, leds: { value: number }[]) {
   return { place }
 }
 
-// ---------- AWS ----------
-function cloud(mats: Mats, leds: { value: number }[]) {
-  const group = new THREE.Group(), b = new Builder(mats)
-  curve('vpnIn', [V(4, 0.07, 6), V(12, 0.07, 7.4), V(19.5, 0.07, 9.4), V(24.4, 0.35, 10), V(27.5, 1.9, 10), V(30, 2.3, 10)])
-  curve('dev', [V(30, 2.3, 10), V(31.8, 2.7, 9.6), V(33.3, 3, 8.8), V(33.6, 3.1, 7.95)])
-  curve('stg', [V(30, 2.3, 10), V(31.8, 2.7, 10.4), V(33.3, 3, 11.2), V(33.6, 3.1, 12.05)])
-  curve('webIn', [V(6, 0.07, -3.4), V(13, 0.07, -5), V(20, 0.07, -7.4), V(24.4, 0.3, -8), V(27.5, 1.6, -8), V(30.2, 2.2, -8)])
-  curve('app', [V(30.2, 2.2, -8), V(32.2, 2.7, -8.3), V(35.2, 3, -9.2), V(35.9, 3.1, -10.05)])
-  curve('db', [V(35.9, 3.1, -10.05), V(36.2, 3, -9.2), V(38.4, 2.8, -8.2), V(41, 2.8, -8), V(42.4, 2.8, -8)])
-  b.box('floor', 120, 0.2, 90, 24, -0.1, 0)
-
-  // Fachada con dos entradas
-  const H = 8.6
-  b.box('concrete', 1, H, 16, 28, H / 2, 20.4)
-  b.box('concrete', 1, H, 13.2, 28, H / 2, 1)
-  b.box('concrete', 1, H, 18, 28, H / 2, -19.4)
-  b.box('concrete', 1, H - 5.6, 60, 28, 5.6 + (H - 5.6) / 2, 0)
-  for (let z = -27; z < 28; z += 2.4) if (Math.abs(z - GATE.z) > 2.7 && Math.abs(z - OPEN.z) > 2.7) b.box('black', 0.04, H, 0.05, 27.48, H / 2, z)
-  b.box('whiteLine', 0.06, 0.05, 56, 27.47, H - 0.25, 0)
-  const door = (z: number) => b.at(GATE.x, 0, z, 0, () => {
-    for (const s of [-1, 1]) {
-      b.round('chassis', 1.3, 5.6, 0.6, 0, 2.8, s * 2.35, 0.06)
-      b.box('steel', 1.34, 0.12, 0.64, 0, 0.3, s * 2.35)
-    }
-    b.round('chassis', 1.5, 0.95, 5.3, 0, 5.2, 0, 0.06)
-  })
-  door(GATE.z); door(OPEN.z)
-  // La pública queda iluminada y sin barrera
-  for (const s of [-1, 1]) b.box('whiteLine', 0.05, 4.6, 0.06, 26.84, 2.35, OPEN.z + s * 2.05)
-  b.box('whiteLine', 0.05, 0.06, 4.1, 26.84, 4.68, OPEN.z)
-
-  const row = (z: number, ry: number, accent: string, n: number, seed: number) => {
-    for (let i = 0; i < n; i++) b.at(31.2 + i * 2.36, 0, z, ry, () => P.cabinet(b, accent, i + seed))
-  }
-  row(7.9, 0, '#ffb13d', 5, 0)
-  row(12.1, Math.PI, '#5ab6ff', 5, 3)
-  row(-10.1, 0, '#e6f2ff', 4, 1)
-  row(-5.9, Math.PI, '#e6f2ff', 4, 4)
-  b.at(42.5, 0, -8, -Math.PI / 2, () => P.cabinet(b, '#5fe39a', 2))
-  for (const z of [10, -8]) {
-    for (let i = 0; i < 5; i++) {
-      b.box('tubeLight', 1.7, 0.05, 0.12, 31.2 + i * 2.36, 7.6, z)
-      b.box('chassis', 2.36, 0.12, 0.5, 31.2 + i * 2.36, 7.68, z)
-    }
-    b.box('steel', 14, 0.02, 3.4, 35.4, 0.012, z)
-  }
-  b.at(30, 0, 10, 0, () => P.hub(b))
-  b.at(30.2, 0, -8, 0, () => P.hub(b))
-  for (const [z, n] of [[7.1, 5], [12.9, 5], [-10.9, 4], [-5.1, 4]]) b.at(31.2 + (n - 1) * 1.18, 6.52, z, 0, () => P.tray(b, n * 2.36))
-  // Cada red privada, marcada en el piso
-  const zone = (mat: MatName, z0: number, z1: number, x0: number, x1: number) => {
-    b.box(mat, x1 - x0, 0.03, 0.05, (x0 + x1) / 2, 0.03, z0)
-    b.box(mat, x1 - x0, 0.03, 0.05, (x0 + x1) / 2, 0.03, z1)
-    for (const x of [x0, x1]) b.box(mat, 0.05, 0.03, z1 - z0, x, 0.03, (z0 + z1) / 2)
-  }
-  zone('amberLine', 7.95, 9.2, 31.3, 42)
-  zone('blueLine', 10.8, 12.05, 31.3, 42)
-  zone('whiteLine', -9.95, -6.05, 31.6, 42.2)
-  // La fibra va por el piso y se conecta al frente de cada equipo; el paquete se despega para entrar
-  for (const [x, z, from] of [[30, 10, [V(4, 0.05, 6), V(12, 0.05, 7.4), V(19.5, 0.05, 9.4)]], [30.2, -8, [V(6, 0.05, -3.4), V(13, 0.05, -5), V(20, 0.05, -7.4)]]] as [number, number, THREE.Vector3[]][]) {
-    const end = P.HUB_PORT.clone().add(V(x, 0, z))
-    b.wire('yellow', 0.045, [...from, V(24.4, 0.05, z), V(27.5, 0.05, z), V(end.x - 1.1, 0.06, z), V(end.x - 0.75, 0.24, z), V(end.x - 0.42, 0.32, z), V(end.x - 0.3, 0.32, z)])
-    P.scPlug(b, end, -Math.PI / 2)
-  }
-  leds.push(b.build(group))
-
-  put(group, sign('AWS', 1.7, '#f2f6ff', 1.5, 780), 27.42, 7.1, 1, -Math.PI / 2)
-  put(group, sign('Virginia, us-east-1', 0.62, '#c8d4e4', 1.1), 27.42, 5.95, 1, -Math.PI / 2)
-  put(group, sign('ENTRADA PÚBLICA', 0.52, '#ffffff', 1.3), OPEN.x - 0.77, 5.2, OPEN.z, -Math.PI / 2)
-  put(group, sign('SOLO TÚNEL VPN', 0.52, '#ffffff', 1.1), GATE.x - 0.77, 5.2, GATE.z, -Math.PI / 2)
-  put(group, sign('DEV', 1, '#ffb13d', 1.7), 35.9, 7.05, 8.02)
-  put(group, sign('STAGING', 1, '#5ab6ff', 1.7), 35.9, 7.05, 11.98, Math.PI)
-  put(group, sign('PROD, zona A', 0.8, '#ffffff', 1.3), 34.7, 7, -9.98)
-  put(group, sign('PROD, zona B', 0.8, '#ffffff', 1.3), 34.7, 7, -6.02, Math.PI)
-  put(group, sign('BASE DE DATOS', 0.42, '#8ff0bd', 1.4), 42.38, 6.75, -8, -Math.PI / 2)
-  put(group, sign('TRANSIT GATEWAY', 0.17, '#e8edf2', 1.1), 29.32, 1.12, 10, -Math.PI / 2)
-  put(group, sign('BALANCEADOR', 0.21, '#e8edf2', 1.1), 29.52, 1.12, -8, -Math.PI / 2)
-
-  const place: Place = {
-    group, back: '#07090d', fog: 0.017, packet: 0.42, float: 0.27, hemi: ['#8aa6d0', '#14161c', 0.6],
-    spots: [['#c8dcff', 420, V(12, 17, -14), V(28, 3, -4), 0.62], ['#c8dcff', 260, V(12, 17, 17), V(28, 3, 9), 0.5]],
-    screen: ['#e6f0ff', 26, V(35.5, 6.4, -8), 16], fill: ['#9cc8ff', 14, V(33.5, 6.4, 10), 16],
-  }
-  return { place }
-}
-
 export function buildSets(mats: Mats, small: boolean) {
   const leds: { value: number }[] = []
-  const of = office(mats, leds), cli = home(mats, leds, 'cli'), ana = home(mats, leds, 'ana'), geo = map(leds, small), mar = sea(mats, leds), aws = cloud(mats, leds)
-  const places: Record<SetId, Place> = { oficina: of.place, cliente: cli.place, casa: ana.place, geo: geo.place, mar: mar.place, aws: aws.place }
+  const of = office(mats, leds), cli = home(mats, leds, 'cli'), ana = home(mats, leds, 'ana'), geo = map(leds, small), mar = sea(mats, leds)
+  const borde = edge(mats, leds), aws = prod(mats, leds), nube = vpn(mats, leds)
+  const places: Record<SetId, Place> = { oficina: of.place, cliente: cli.place, casa: ana.place, geo: geo.place, mar: mar.place, borde: borde.place, aws: aws.place, nube: nube.place }
   const portals = { ventana: { cliente: cli.out, casa: ana.out }, pantalla: { cliente: cli.glass, casa: ana.glass }, puerto: of.port }
-  return { places, leds, portals, px: geo.px, screens: { dev: of.dev, payroll: of.payroll, buyer: cli.screen, remote: ana.screen } }
+  const live: Partial<Record<SetId, Live>> = { borde: borde.live, aws: aws.live, nube: nube.live }
+  return { places, leds, live, portals, px: geo.px, screens: { dev: of.dev, payroll: of.payroll, buyer: cli.screen, remote: ana.screen } }
 }

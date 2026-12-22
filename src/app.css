@@ -12,6 +12,7 @@
 }
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; overflow-x: clip; }
+.phrase { max-width: 18ch; font-size: clamp(2rem, 4.4vw, 4.2rem); font-weight: 700; font-stretch: 112%; letter-spacing: -0.03em; line-height: 1; text-wrap: balance; }
 button:focus-visible { outline: 3px solid var(--amber); outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

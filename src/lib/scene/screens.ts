@@ -1,20 +1,20 @@
-type G = CanvasRenderingContext2D
+export type G = CanvasRenderingContext2D
 type S = (string | number)[]
-const type = (g: G, size: number, weight = 500) => { g.font = `${weight} ${size}px 'Archivo Variable', sans-serif` }
-function box(g: G, x: number, y: number, w: number, h: number, r: number | number[], fill: string | CanvasGradient) {
+export const type = (g: G, size: number, weight = 500) => { g.font = `${weight} ${size}px 'Archivo Variable', sans-serif` }
+export function box(g: G, x: number, y: number, w: number, h: number, r: number | number[], fill: string | CanvasGradient) {
   g.fillStyle = fill
   g.beginPath()
   g.roundRect(x, y, w, h, r)
   g.fill()
 }
-function text(g: G, s: string, x: number, y: number, size: number, fill: string, weight = 500, align: CanvasTextAlign = 'left') {
+export function text(g: G, s: string, x: number, y: number, size: number, fill: string, weight = 500, align: CanvasTextAlign = 'left') {
   type(g, size, weight)
   g.fillStyle = fill
   g.textAlign = align
   g.fillText(s, x, y)
   g.textAlign = 'left'
 }
-function stroke(g: G, color: string, width: number, path: (g: G) => void) {
+export function stroke(g: G, color: string, width: number, path: (g: G) => void) {
   g.strokeStyle = color
   g.lineWidth = width
   g.lineCap = g.lineJoin = 'round'
