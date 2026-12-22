@@ -16,10 +16,8 @@
     "@types/three": "^0.188.0",
     "svelte": "^5.62.0",
     "svelte-check": "^4.8.1",
-    "topojson-client": "^3.1.0",
     "typescript": "~6.0.3",
-    "vite": "^8.4.5",
-    "world-atlas": "^2.0.2"
+    "vite": "^8.4.5"
   },
   "dependencies": {
     "@fontsource-variable/archivo": "^5.3.1",
